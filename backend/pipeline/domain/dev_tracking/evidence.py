@@ -93,7 +93,8 @@ def evidence_gap_report(state: dict[str, Any]) -> list[dict[str, Any]]:
             "type": "MISSING_API" if field == "api_contracts" else "MISSING_COMPONENT",
             "spec_target": target,
             "implementation_target": None,
-            "description": f"AST 근거에서 '{target}' 구현을 찾지 못했습니다.",
+            "description": f"AST 이름 비교에서 '{target}'와 같은 심볼을 찾지 못했습니다. "
+                           "다른 이름의 구현이나 간접 연결은 확인되지 않아 누락 후보로 검토가 필요합니다.",
             "spec_outdated_related": bool(state.get("spec_outdated")),
             "preliminary": True,
         }
@@ -124,6 +125,11 @@ def build_security_gate(state: dict[str, Any]) -> dict[str, Any]:
     missing, unverified = _contract_matches_from_evidence(state)
     if unverified:
         blockers.append("ROUTE_EVIDENCE_UNVERIFIED")
+    identity_fields = {"name", "id", "method", "url", "uri", "path", "route", "endpoint", "method_path"}
+    if any(set(contract) - identity_fields for group in groups if isinstance(group, list)
+           for contract in group if isinstance(contract, dict)):
+        # Symbol presence cannot prove permissions, response semantics or runtime behavior.
+        blockers.append("BEHAVIOR_EVIDENCE_UNVERIFIED")
     if state.get("gap_report") or missing:
         blockers.append("GAPS_PRESENT")
     return {"success_eligible": not blockers, "blockers": blockers}

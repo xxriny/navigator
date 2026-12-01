@@ -14,6 +14,13 @@ class DevImplementationProfileResponse(BaseModel):
     implementation_profile: DevImplementationProfile
 
 
+class DevCodeReference(BaseModel):
+    file: str
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+    quote: str
+
+
 class DevGapItem(BaseModel):
     gap_id: str
     severity: str = Field(pattern="^(HIGH|MED|LOW)$")
@@ -23,10 +30,23 @@ class DevGapItem(BaseModel):
     description: str
     spec_outdated_related: bool = False
     preliminary: bool = False
+    design_requirement: str = ""
+    actual_implementation: str = ""
+    impact: str = ""
+    recommendation: str = ""
+    code_references: list[DevCodeReference] = Field(default_factory=list)
+
+
+class DevContractComparison(BaseModel):
+    spec_target: str
+    outcome: str = Field(pattern="^(MATCHED|DIFFERENT|UNVERIFIED)$")
+    explanation: str = Field(min_length=1)
+    code_references: list[DevCodeReference] = Field(default_factory=list)
 
 
 class DevGapReportResponse(BaseModel):
     gaps: list[DevGapItem] = Field(default_factory=list)
+    comparisons: list[DevContractComparison] = Field(default_factory=list)
 
 
 class DevGapIntentItem(BaseModel):

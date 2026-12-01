@@ -123,6 +123,8 @@ export default function DevTrackingTab() {
   const timeline = Array.isArray(data?.timeline) ? data.timeline : [];
   const gapReport = Array.isArray(state.gap_report) ? state.gap_report : [];
   const pmReport = state.pm_report || {};
+  const comparisons = Array.isArray(pmReport.comparison_summary?.comparisons)
+    ? pmReport.comparison_summary.comparisons : [];
   const approvalTask = state.approval_task || {};
   const llmWarnings = Array.isArray(state.llm_warnings) ? state.llm_warnings : [];
   const pendingAnalyses = analyses.filter((analysis) => String(analysis.approval_status || "").includes("PENDING"));
@@ -745,6 +747,11 @@ export default function DevTrackingTab() {
                 먼저 확인할 노드: <strong>{firstProblem.node}</strong> ({firstProblem.status}) {firstProblem.error_type || ""}
               </div>
             )}
+            {Array.isArray(state.errors) && state.errors.length > 0 && (
+              <div className="rounded-xl border border-red-500/30 p-3 text-xs text-red-500 whitespace-pre-wrap break-words">
+                {state.errors.join("\n")}
+              </div>
+            )}
             <div className="space-y-2">
               {timeline.length === 0 ? (
                 <p className={`text-sm ${muted}`}>타임라인이 없습니다.</p>
@@ -765,6 +772,25 @@ export default function DevTrackingTab() {
                 );
               })}
             </div>
+            {pmReport.comparison_summary && (
+              <div className={`rounded-xl border p-3 space-y-2 text-xs ${panel}`}>
+                <h3 className="font-bold">설계·구현 비교</h3>
+                <p>차이 후보 {pmReport.comparison_summary.difference_count || 0}건 · 판단 불가 {pmReport.comparison_summary.unverified_count || 0}건</p>
+                <p className={muted}>코드 참조를 확인한 분석입니다. 실제 실행 동작을 보증하지 않으며 성공 판정과 별개입니다.</p>
+                {comparisons.map((comparison, index) => (
+                  <div key={`${comparison.spec_target}-${index}`} className="border-t border-slate-500/20 pt-2 space-y-1">
+                    <p className="font-bold">{comparison.spec_target} · {({ MATCHED: "제공된 코드상 일치 후보", DIFFERENT: "차이 후보", UNVERIFIED: "판단 불가" })[comparison.outcome] || "검토 필요"}</p>
+                    <p className="whitespace-pre-wrap break-words">{comparison.explanation}</p>
+                    {(comparison.code_references || []).map((reference, refIndex) => (
+                      <details key={refIndex}>
+                        <summary className="cursor-pointer">{reference.file}:{reference.start_line}-{reference.end_line}</summary>
+                        <pre className="overflow-x-auto whitespace-pre-wrap break-words mt-1">{reference.quote}</pre>
+                      </details>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
             {gapReport.length > 0 && (
               <div className="pt-3 border-t border-white/10 space-y-2">
                 <h3 className={`text-sm font-black ${isDarkMode ? "text-white" : "text-slate-900"}`}>GAP Details</h3>
@@ -778,7 +804,7 @@ export default function DevTrackingTab() {
                         {gap.severity || "UNKNOWN"}
                       </span>
                       <span className={`text-[11px] px-2 py-0.5 rounded ${isDarkMode ? "bg-white/10 text-slate-300" : "bg-slate-200 text-slate-700"}`}>
-                        {gap.type || "-"}
+                        {gap.type === "UNVERIFIED_CONTRACT" ? "판단 불가" : gap.type || "-"}
                       </span>
                       {gap.approval_status && (
                         <span className={`text-[11px] px-2 py-0.5 rounded border font-bold ${statusTone(gap.approval_status)}`}>
@@ -786,7 +812,7 @@ export default function DevTrackingTab() {
                         </span>
                       )}
                     </div>
-                    <p className={`mt-2 text-xs leading-relaxed ${isDarkMode ? "text-slate-200" : "text-slate-800"}`}>
+                    <p className={`mt-2 text-xs leading-relaxed whitespace-pre-wrap break-words ${isDarkMode ? "text-slate-200" : "text-slate-800"}`}>
                       {gap.description || "설명 없음"}
                     </p>
                     <div className={`grid grid-cols-1 md:grid-cols-2 gap-2 mt-2 text-[11px] ${muted}`}>
@@ -832,8 +858,8 @@ export default function DevTrackingTab() {
               </h3>
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className={`rounded-xl p-3 ${isDarkMode ? "bg-black/20" : "bg-slate-50"}`}>
-                  <div className={muted}>GAP</div>
-                  <div className="text-xl font-black">{gapReport.length}</div>
+                  <div className={muted}>차이 후보 / 판단 불가</div>
+                  <div className="text-xl font-black">{gapReport.filter((gap) => gap.type !== "UNVERIFIED_CONTRACT").length} / {gapReport.filter((gap) => gap.type === "UNVERIFIED_CONTRACT").length}</div>
                 </div>
                 <div className={`rounded-xl p-3 ${isDarkMode ? "bg-black/20" : "bg-slate-50"}`}>
                   <div className={muted}>Approval</div>

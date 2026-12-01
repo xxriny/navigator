@@ -276,7 +276,8 @@ def test_gap_analyzer_uses_mocked_llm(monkeypatch):
 
     assert result["gap_analyzer_meta"]["mode"] == "llm"
     assert result["gap_report"][0]["gap_id"] == "GAP_LLM_001"
-    assert result["gap_report"][0]["preliminary"] is False
+    assert result["gap_report"][0]["preliminary"] is True
+    assert any(g["type"] == "UNVERIFIED_CONTRACT" for g in result["gap_report"])
 
 def test_gap_analyzer_fallback_marks_gaps_preliminary(monkeypatch):
     from pipeline.domain.dev_tracking import nodes

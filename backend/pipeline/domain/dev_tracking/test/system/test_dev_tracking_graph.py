@@ -96,10 +96,10 @@ def test_dev_tracking_graph_preserves_ast_evidence_for_success_gate(monkeypatch,
         "use_llm_gap_analyzer": False,
     })
 
-    assert result["status"] == "complete"
+    assert result["status"] == "pending_pm_approval"
     assert result["data"]["code_inventory"]["implementation_evidence"]["complete"] is True
-    assert result["data"]["pm_report"]["security_gate"]["success_eligible"] is True
-    assert result["data"].get("approval_task") is None
+    assert result["data"]["pm_report"]["security_gate"]["success_eligible"] is False
+    assert any(g["type"] == "UNVERIFIED_CONTRACT" for g in result["data"]["gap_report"])
 
 def test_dev_tracking_graph_calls_three_llm_paths_for_high_gap(monkeypatch, tmp_path):
     # author:xxrin
@@ -141,7 +141,11 @@ def test_dev_tracking_graph_calls_three_llm_paths_for_high_gap(monkeypatch, tmp_
                 confidence=0.88,
                 reason="LLM graph intent.",
                 recommended_action="REQUEST_FIX",
-            )
+            ),
+            dev_nodes.DevGapIntentItem(
+                gap_id="UNVERIFIED_1", intent="UNCERTAIN", confidence=0.1,
+                reason="구현 소스가 제공되지 않아 판단 불가", recommended_action="PM_REVIEW",
+            ),
         ]
 
     class Result:
@@ -214,7 +218,7 @@ def test_dev_tracking_graph_calls_three_llm_paths_for_high_gap(monkeypatch, tmp_
     assert result["data"]["forensic_profiler_meta"]["mode"] == "llm"
     assert result["data"]["gap_analyzer_meta"]["mode"] == "llm"
     assert result["data"]["intent_classifier_meta"]["mode"] == "llm"
-    assert result["data"]["pm_report"]["recommended_pm_actions"] == ["REQUEST_FIX"]
+    assert set(result["data"]["pm_report"]["recommended_pm_actions"]) == {"REQUEST_FIX", "PM_REVIEW"}
 
     graphs._PipelineRegistry._cache.clear()
 

@@ -152,9 +152,51 @@ def _validate_llm_gap_report(gaps: list[dict[str, Any]], state: dict[str, Any]) 
     expected_gaps = evidence_gap_report(state) if evidence.get("complete") else _rule_based_gap_report(state, preliminary=True)
     observed = {(str(gap.get("type") or ""), str(gap.get("spec_target") or "").lower()) for gap in gaps}
     expected = {(str(gap.get("type") or ""), str(gap.get("spec_target") or "").lower()) for gap in expected_gaps}
-    if observed != expected:
+    from .comparison import build_comparison_context, describe_comparison, validate_code_references
+
+    context = state.get("_gap_comparison_context") or build_comparison_context(state)
+    provided_targets = {item["target"] for item in context["contracts"]}
+    if not gaps and expected:
         raise ValueError("LLM gap report does not match rule-based evidence")
-    return expected_gaps if evidence.get("complete") else gaps
+    validated = []
+    for gap in gaps:
+        key = (str(gap.get("type") or ""), str(gap.get("spec_target") or "").lower())
+        if key[1] not in provided_targets:
+            raise ValueError("GAP references a target outside the provided contract input")
+        if key not in expected or gap.get("code_references"):
+            validate_code_references(gap, context)
+            if not all(str(gap.get(field) or "").strip() for field in (
+                "design_requirement", "actual_implementation", "impact", "recommendation",
+            )):
+                raise ValueError("GAP comparison explanation is incomplete")
+            gap = {**gap, "description": describe_comparison(gap)}
+        else:
+            # Legacy missing-name findings carry only deterministic evidence, not model claims.
+            rule = next(item for item in expected_gaps if
+                        (str(item.get("type") or ""), str(item.get("spec_target") or "").lower()) == key)
+            gap = {**rule, "gap_id": gap["gap_id"]}
+        validated.append({**gap, "preliminary": True, "verification_status": "REVIEW_REQUIRED"})
+    for gap in expected_gaps:
+        if (gap["type"], str(gap.get("spec_target") or "").lower()) not in observed:
+            validated.append(gap)
+    from .comparison import unverified_contracts
+    reviewed = {str(gap.get("spec_target") or "").lower() for gap in validated}
+    comparisons = state.get("_gap_contract_comparisons") or []
+    reviewed.update(item["spec_target"] for item in comparisons if item["outcome"] != "UNVERIFIED")
+    unverified = known_targets - reviewed
+    if not context["source_complete"] or not context["spec_complete"]:
+        unverified = known_targets
+    validated.extend(unverified_contracts(state, unverified, "비교 결과가 없거나 입력 범위가 불완전합니다."))
+    used_ids = set()
+    for index, gap in enumerate(validated, 1):
+        if gap["gap_id"] in used_ids:
+            gap = dict(gap)
+            gap["gap_id"] = f"RESULT_{index}"
+            while gap["gap_id"] in used_ids or gap["gap_id"] in seen:
+                gap["gap_id"] += "_"
+            validated[index - 1] = gap
+        used_ids.add(gap["gap_id"])
+    return validated
 
 
 def dev_task_planner(state: dict[str, Any]) -> dict[str, Any]:
@@ -625,6 +667,10 @@ def gap_analyzer(state: dict[str, Any]) -> dict[str, Any]:
             preliminary=True,
         )
 
+    if analyzer_meta.get("preliminary"):
+        from .comparison import unverified_contracts
+        gaps = [*gaps, *unverified_contracts(state)]
+
     has_high_gap = any(item.get("severity") == "HIGH" for item in gaps)
     return {
         "status": "PASS",
@@ -696,15 +742,16 @@ def milestone_tracker(state: dict[str, Any]) -> dict[str, Any]:
     # author:xxrin
     # GAP/의도 분류 결과를 PM이 읽을 수 있는 마일스톤 진행률로 바꾼다.
     gaps = state.get("gap_report") or []
-    classifications = state.get("intent_classification") or []
-    blocked = sum(
-        1
-        for item in classifications
-        if item.get("recommended_action") in {"REQUEST_FIX", "PM_REVIEW"}
-    )
-    total = max(1, len(gaps))
-    completed = max(0, total - blocked)
-    completion_rate = int((completed / total) * 100)
+    comparisons = _as_dict(state.get("gap_analyzer_meta")).get("comparisons") or []
+    snapshot = _as_dict(state.get("published_spec_snapshot"))
+    targets = {_contract_name(c) for group in ("api_contracts", "component_contracts")
+               for c in snapshot.get(group) or [] if isinstance(c, dict) and _contract_name(c)}
+    unresolved = {str(gap.get("spec_target") or "").lower() for gap in gaps}
+    matched = {item["spec_target"] for item in comparisons if item.get("outcome") == "MATCHED"} - unresolved
+    total = len(targets)
+    completed = len(matched & targets)
+    blocked = max(0, total - completed)
+    completion_rate = int(completed / total * 100) if total else 0
     snapshot_status = _as_dict(_as_dict(state.get("published_spec_snapshot")).get("milestone_status"))
     milestone_status = {
         "milestone_id": snapshot_status.get("milestone_id") or "PR_ANALYSIS",
@@ -733,9 +780,12 @@ def pm_report_generator(state: dict[str, Any]) -> dict[str, Any]:
         for item in state.get("llm_warnings") or []
         if isinstance(item, dict)
     ]
-    high_count = sum(1 for gap in gaps if gap.get("severity") == "HIGH")
-    med_count = sum(1 for gap in gaps if gap.get("severity") == "MED")
-    low_count = sum(1 for gap in gaps if gap.get("severity") == "LOW")
+    unknowns = [gap for gap in gaps if gap.get("type") == "UNVERIFIED_CONTRACT"]
+    differences = [gap for gap in gaps if gap.get("type") != "UNVERIFIED_CONTRACT"]
+    comparison_summary = {
+        "difference_count": len(differences), "unverified_count": len(unknowns),
+        "comparisons": _as_dict(state.get("gap_analyzer_meta")).get("comparisons") or [],
+    }
     recommended = sorted(
         {
             item.get("recommended_action")
@@ -762,8 +812,8 @@ def pm_report_generator(state: dict[str, Any]) -> dict[str, Any]:
         )
     pm_report = {
         "summary": (
-            f"PR #{pr_context.get('pr_number')}에서 GAP {len(gaps)}건이 발견되었습니다. "
-            f"(HIGH {high_count}, MED {med_count}, LOW {low_count})."
+            f"PR #{pr_context.get('pr_number')} 설계·구현 비교: 차이 후보 {len(differences)}건, "
+            f"판단 불가 {len(unknowns)}건. 코드 참조 확인은 실제 동작 검증을 의미하지 않습니다."
         ),
         "pr_summary": {
             "owner": pr_context.get("owner"),
@@ -774,6 +824,7 @@ def pm_report_generator(state: dict[str, Any]) -> dict[str, Any]:
         },
         "implementation_summary": _as_dict(state.get("implementation_profile")).get("implementation_summary", ""),
         "gap_summary": gaps,
+        "comparison_summary": comparison_summary,
         "intent_summary": classifications,
         "milestone_summary": state.get("milestone_status") or {},
         "spec_outdated_warning": spec_warning,
