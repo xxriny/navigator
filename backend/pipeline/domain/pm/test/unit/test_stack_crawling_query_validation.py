@@ -41,7 +41,8 @@ def test_path_traversal_query_does_not_reach_registry_url_unsanitized(monkeypatc
     }
     result = sc.stack_crawling_node(state)
 
-    assert result["stack_crawler_output"]["status"] == "Pass"
+    assert result["stack_crawler_output"]["status"] == "Error"
+    assert result["error"]
     npm_calls = [u for u in called_urls if "registry.npmjs.org" in u]
     assert not any(".." in u for u in npm_calls), (
         f"경로 탈출 페이로드가 그대로 npm 요청 URL에 삽입됨: {npm_calls}"
@@ -83,6 +84,12 @@ def test_oversized_query_is_rejected(monkeypatch):
 
 def test_legitimate_query_still_crawled(monkeypatch):
     """정상 흐름 보존: 평범한 패키지명은 여전히 정상적으로 요청돼야 한다."""
+    from types import SimpleNamespace
+    response = SimpleNamespace(tool_calls=[{
+        "name": "lookup_npm_package", "args": {"package_name": "lodash"}, "id": "1"
+    }], invalid_tool_calls=[], usage_metadata={})
+    model = SimpleNamespace(invoke=lambda messages: response)
+    monkeypatch.setattr(sc, "get_llm", lambda *a, **kw: SimpleNamespace(bind_tools=lambda tools: model))
     called_urls = _capture_urls(monkeypatch)
 
     state = {
